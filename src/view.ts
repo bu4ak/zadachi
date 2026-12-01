@@ -7,15 +7,15 @@ import type { MessageKey } from './i18n';
 import { sortActiveTasks, sortArchivedTasks } from './model';
 import { TaskDrag } from './task-drag';
 import { createPriorityToggle } from './priority-toggle';
-import type { DragRow } from './task-drag';
+import type { DragDestination } from './task-drag';
 import { VIEW_TYPE } from './types';
-import type { ArchiveRemoval, Task, TaskDraft, TaskService, TaskTab } from './types';
+import type { ArchiveRemoval, Task, TaskDraft, TaskPlacement, TaskPriority, TaskService, TaskTab } from './types';
 
 const GROUPS = [
-  { title: 'groupFirst', className: 'first' },
-  { title: 'groupUrgent', className: 'urgent' },
-  { title: 'groupImportant', className: 'important' },
-  { title: 'groupLater', className: 'later' },
+  { title: 'groupFirst', className: 'first', urgent: true, important: true },
+  { title: 'groupUrgent', className: 'urgent', urgent: true, important: false },
+  { title: 'groupImportant', className: 'important', urgent: false, important: true },
+  { title: 'groupLater', className: 'later', urgent: false, important: false },
 ] as const;
 let nextViewId = 0;
 
@@ -32,7 +32,7 @@ function iconButton(label: string, icon: string, cls: string): HTMLButtonElement
   return button;
 }
 
-function groupIndex(task: Task): number {
+function groupIndex(task: TaskPriority): number {
   return task.urgent ? (task.important ? 0 : 1) : (task.important ? 2 : 3);
 }
 
@@ -132,7 +132,7 @@ export class TaskView extends EditableFileView {
   private readonly busy = new Set<string>();
   private moving = false;
   private drag: TaskDrag | null = null;
-  private movePreview: string[] | null = null;
+  private movePreview: { taskId: string; group: number; order: string[] } | null = null;
   private archiveRemoving = false;
   private archiveDialog: ArchiveConfirmModal | null = null;
   private readonly editDialogs = new Set<TaskEditModal>();
@@ -469,6 +469,7 @@ export class TaskView extends EditableFileView {
 
   private render(): void {
     if (this.closed) return;
+    this.cancelDrag();
     this.updateLabels();
     if (this.files && !this.binding) {
       this.input.disabled = true;
@@ -514,29 +515,32 @@ export class TaskView extends EditableFileView {
     const matches = (task: Task) => !query || `${task.title}\n${task.note}`.toLocaleLowerCase().includes(query);
     const visible: HTMLElement[] = [];
     const rendered = new Set<HTMLElement>();
-    const renderRow = (task: Task, movement?: { up: boolean; down: boolean }) => {
-      const node = this.taskRow(task, blocked, movement);
+    const renderRow = (task: Task) => {
+      const node = this.taskRow(task, blocked);
       rendered.add(node);
       return node;
     };
     if (this.tab === 'active') {
       const buckets: Task[][] = GROUPS.map(() => []);
-      for (const task of sortActiveTasks(query ? active.filter(matches) : active)) buckets[groupIndex(task)].push(task);
-      const rank = this.movePreview && new Map(this.movePreview.map((id, position) => [id, position]));
+      const preview = this.movePreview;
+      for (const task of sortActiveTasks(query ? active.filter(matches) : active)) {
+        buckets[preview?.taskId === task.id ? preview.group : groupIndex(task)].push(task);
+      }
+      const rank = preview && new Map(preview.order.map((id, position) => [id, position]));
       const plans: Array<{ group: GroupEntry; rows: HTMLElement[] }> = [];
       for (let index = 0; index < GROUPS.length; index++) {
         const tasks = buckets[index];
-        if (rank && tasks.some(task => rank.has(task.id))) {
+        if (rank && preview?.group === index) {
           tasks.sort((a, b) => (rank.get(a.id) ?? Number.MAX_SAFE_INTEGER) - (rank.get(b.id) ?? Number.MAX_SAFE_INTEGER));
         }
         if (!tasks.length) continue;
         const group = this.getGroup(index);
         setText(group.label, this.i18n.t(GROUPS[index].title));
         setText(group.count, String(tasks.length));
-        const collapsed = (query ? this.searchCollapsedGroups : this.collapsedGroups).has(index);
+        const collapsed = preview?.group !== index && (query ? this.searchCollapsedGroups : this.collapsedGroups).has(index);
         group.items.hidden = collapsed;
         group.toggle.setAttribute('aria-expanded', String(!collapsed));
-        plans.push({ group, rows: collapsed ? [] : tasks.map((task, position) => renderRow(task, { up: position > 0, down: position < tasks.length - 1 })) });
+        plans.push({ group, rows: collapsed ? [] : tasks.map(renderRow) });
         visible.push(group.node);
       }
       // Attach destination groups before moving a task out of an old group.
@@ -627,7 +631,7 @@ export class TaskView extends EditableFileView {
     return group;
   }
 
-  private taskRow(task: Task, blocked: boolean, movement?: { up: boolean; down: boolean }): HTMLElement {
+  private taskRow(task: Task, blocked: boolean): HTMLElement {
     let entry = this.rows.get(task.id);
     if (!entry) {
       entry = this.createTaskRow(task);
@@ -703,7 +707,7 @@ export class TaskView extends EditableFileView {
       setText(entry.dragLabel!, label);
       entry.dragHandle.setAttribute('aria-description', this.i18n.t('dragKeyboardHelp'));
       entry.dragHandle.setAttribute('aria-keyshortcuts', 'Alt+ArrowUp Alt+ArrowDown');
-      entry.dragHandle.disabled = blocked || busy || this.moving || !(movement?.up || movement?.down);
+      entry.dragHandle.disabled = blocked || busy || this.moving;
       if (entry.dragHandle.parentElement !== entry.node) entry.node.appendChild(entry.dragHandle);
     }
     return entry.node;
@@ -744,7 +748,7 @@ export class TaskView extends EditableFileView {
     const index = visible.findIndex(item => item.id === task.id);
     const anchor = index < 0 ? undefined : visible[index + (direction === 'up' ? -1 : 1)];
     if (!anchor) return;
-    await this.performMove(entry, task, anchor, direction, group, this.service.getPath());
+    await this.performMove(entry, task, groupIndex(task), group, this.service.getPath(), { anchorId: anchor.id, direction });
   }
 
   private startDrag(entry: RowEntry, event: PointerEvent): void {
@@ -752,18 +756,43 @@ export class TaskView extends EditableFileView {
     if (event.isPrimary === false || event.button !== 0 || this.drag || this.closed || this.tab !== 'active' ||
         this.moving || this.archiveRemoving || this.busy.size || snapshot.loading || snapshot.error) return;
     const task = { ...entry.task };
-    const group = sortActiveTasks(snapshot.tasks.filter(item => item.completedAt === null && item.urgent === task.urgent && item.important === task.important)).map(item => ({ ...item }));
-    const query = this.search.value.trim().toLocaleLowerCase();
-    const visible = group.filter(item => !query || `${item.title}\n${item.note}`.toLocaleLowerCase().includes(query));
-    if (visible.length < 2) return;
-    const rows: DragRow[] = visible.map(item => ({ id: item.id, node: this.rows.get(item.id)!.node }));
+    const origin = groupIndex(task);
+    const buckets: Task[][] = GROUPS.map(() => []);
+    for (const item of sortActiveTasks(snapshot.tasks)) buckets[groupIndex(item)].push({ ...item });
+    const rowsIn = (index: number) => buckets[index].flatMap(item => {
+      const row = this.rows.get(item.id);
+      return row ? [{ id: item.id, node: row.node }] : [];
+    });
+    const temporary: GroupEntry[] = [];
+    const destinations = (): DragDestination[] => GROUPS.flatMap((_, index) => {
+      if (index === origin) return [];
+      const group = this.getGroup(index);
+      if (group.node.parentElement !== this.list) {
+        setText(group.label, this.i18n.t(GROUPS[index].title));
+        setText(group.count, '0');
+        group.items.hidden = false;
+        group.toggle.setAttribute('aria-expanded', 'true');
+        group.node.classList.add('zadachi-empty-drop');
+        this.list.appendChild(group.node);
+        temporary.push(group);
+      }
+      return [{ index, node: group.node, items: group.items, rows: rowsIn(index) }];
+    });
     const service = this.service;
     const generation = this.generation;
     const path = service.getPath();
-    this.drag = new TaskDrag(entry.dragHandle!, { id: task.id, node: entry.node }, rows, this.root.parentElement!, event, target => {
-      const anchor = group.find(item => item.id === target.anchorId);
-      if (anchor && this.generation === generation && this.service === service && service.getPath() === path) void this.performMove(entry, task, anchor, target.direction, group, path);
-    }, () => { this.drag = null; });
+    this.drag = new TaskDrag(entry.dragHandle!, { id: task.id, node: entry.node }, rowsIn(origin), this.root.parentElement!, event, target => {
+      if (this.generation !== generation || this.service !== service || service.getPath() !== path) return;
+      const index = 'groupIndex' in target ? target.groupIndex : origin;
+      const placement = 'groupIndex' in target ? target.placement : target;
+      void this.performMove(entry, task, index, buckets[index], path, placement);
+    }, () => {
+      for (const group of temporary) {
+        group.node.classList.remove('zadachi-empty-drop');
+        group.node.remove();
+      }
+      this.drag = null;
+    }, destinations);
   }
 
   private cancelDrag(): void {
@@ -771,8 +800,11 @@ export class TaskView extends EditableFileView {
     this.drag = null;
   }
 
-  private async performMove(entry: RowEntry, task: Task, anchor: Task, direction: 'up' | 'down', group: Task[], path: string): Promise<void> {
+  private async performMove(entry: RowEntry, task: Task, destination: number, group: Task[], path: string, placement?: TaskPlacement): Promise<void> {
     if (this.closed || this.moving || this.busy.size || this.service.getPath() !== path) return;
+    const changesGroup = groupIndex(task) !== destination;
+    const anchor = placement && group.find(item => item.id === placement.anchorId);
+    if (!changesGroup && (!anchor || !placement)) return;
     const service = this.service;
     const generation = this.generation;
     const button = entry.dragHandle!;
@@ -780,25 +812,31 @@ export class TaskView extends EditableFileView {
     const hadFocus = document.activeElement === button;
     this.moving = true;
     const preview = group.filter(item => item.id !== task.id).map(item => item.id);
-    const anchorIndex = preview.indexOf(anchor.id);
-    preview.splice(anchorIndex + (direction === 'down' ? 1 : 0), 0, task.id);
-    this.movePreview = preview;
-    for (const item of group) this.busy.add(item.id);
+    const position = anchor ? preview.indexOf(anchor.id) + (placement?.direction === 'down' ? 1 : 0) : preview.length;
+    preview.splice(position, 0, task.id);
+    this.movePreview = { taskId: task.id, group: destination, order: preview };
+    for (const id of preview) this.busy.add(id);
     this.render();
     try {
-      await service.moveTask(task, anchor, direction, group);
+      if (changesGroup) {
+        const { urgent, important } = GROUPS[destination];
+        await service.moveTaskToGroup(task, { urgent, important }, group, placement);
+      } else if (anchor && placement) await service.moveTask(task, anchor, placement.direction, group);
       if (!this.closed && generation === this.generation && service.getPath() === path) {
         const query = this.search.value.trim().toLocaleLowerCase();
-        const visible = sortActiveTasks(service.getSnapshot().tasks.filter(item => item.urgent === task.urgent && item.important === task.important &&
+        if (changesGroup) (query ? this.searchCollapsedGroups : this.collapsedGroups).delete(destination);
+        const visible = sortActiveTasks(service.getSnapshot().tasks.filter(item => groupIndex(item) === destination &&
           (!query || `${item.title}\n${item.note}`.toLocaleLowerCase().includes(query))));
         const position = visible.findIndex(item => item.id === task.id);
-        if (position >= 0) setText(this.announcement, this.i18n.t('reorderAnnouncement', { title: task.title, position: position + 1, count: visible.length }));
+        if (position >= 0) setText(this.announcement, this.i18n.t(changesGroup ? 'moveGroupAnnouncement' : 'reorderAnnouncement', {
+          title: task.title, group: this.i18n.t(GROUPS[destination].title), position: position + 1, count: visible.length,
+        }));
       }
     } catch (reason) {
       new Notice(this.i18n.error(reason, 'reorderFailed'));
     } finally {
       if (!this.closed && generation === this.generation) {
-        for (const item of group) this.busy.delete(item.id);
+        for (const id of preview) this.busy.delete(id);
         this.moving = false;
         this.movePreview = null;
         this.render();

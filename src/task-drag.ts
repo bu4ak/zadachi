@@ -1,20 +1,21 @@
-export interface DragRow { id: string; node: HTMLElement }
-export interface DropTarget { anchorId: string; direction: 'up' | 'down' }
+import type { TaskPlacement } from './types';
 
-/** Compute insertion relative to visible neighbours, without changing the DOM. */
-export function dragTarget(sourceId: string, rows: readonly DragRow[], y: number): DropTarget | null {
-  const oldIndex = rows.findIndex(row => row.id === sourceId);
-  if (oldIndex < 0) return null;
-  const others = rows.filter(row => row.id !== sourceId);
-  let index = 0;
-  for (const row of others) {
-    const rect = row.node.getBoundingClientRect();
-    if (y >= rect.top + rect.height / 2) index++;
-    else break;
-  }
-  if (index === oldIndex) return null;
-  if (index < oldIndex) return { anchorId: others[index].id, direction: 'up' };
-  return { anchorId: others[index - 1].id, direction: 'down' };
+export interface DragRow { id: string; node: HTMLElement }
+export interface DragDestination {
+  index: number;
+  node: HTMLElement;
+  items: HTMLElement;
+  rows: readonly DragRow[];
+}
+type DropTarget = TaskPlacement | { groupIndex: number; placement?: TaskPlacement };
+
+function contains(rect: DOMRect, x: number, y: number): boolean {
+  return rect.width > 0 && rect.height > 0 && x >= rect.left && x <= rect.right && y >= rect.top && y <= rect.bottom;
+}
+
+function midpoint(row: DragRow): number {
+  const box = row.node.getBoundingClientRect();
+  return box.top + box.height / 2;
 }
 
 /** One pointer gesture. Every exit path removes listeners and transient DOM. */
@@ -36,22 +37,28 @@ export class TaskDrag {
   private readonly nextSibling: ChildNode | null;
   private readonly originalStyle: string | null;
   private sourceRect: DOMRect | null = null;
+  private readonly origin: number;
+  private readonly neighbours: readonly DragRow[];
   private slot = 0;
+  private destinations: readonly DragDestination[] = [];
+  private destination: DragDestination | undefined;
   private target: DropTarget | null = null;
 
   constructor(
     private readonly handle: HTMLButtonElement,
     private readonly source: DragRow,
-    private readonly rows: readonly DragRow[],
+    rows: readonly DragRow[],
     private readonly scrollHost: HTMLElement,
     event: PointerEvent,
     private readonly onDrop: (target: DropTarget) => void,
     private readonly onEnd: () => void,
+    private readonly getDestinations: () => readonly DragDestination[] = () => [],
   ) {
     this.group = source.node.parentElement;
     this.nextSibling = source.node.nextSibling;
     this.originalStyle = source.node.getAttribute('style');
-    this.slot = rows.findIndex(row => row.id === source.id);
+    this.origin = this.slot = rows.findIndex(row => row.id === source.id);
+    this.neighbours = rows.filter(row => row.id !== source.id);
     this.doc = handle.ownerDocument;
     this.win = this.doc.defaultView;
     this.pointerId = event.pointerId;
@@ -81,6 +88,7 @@ export class TaskDrag {
     if (this.raf !== null) this.win?.cancelAnimationFrame(this.raf);
     this.raf = null;
     this.restorePreview();
+    this.destination?.node.classList.remove('zadachi-drop-target');
     try { if (this.handle.hasPointerCapture?.(this.pointerId)) this.handle.releasePointerCapture(this.pointerId); } catch { /* Already released. */ }
     this.onEnd();
   }
@@ -133,6 +141,7 @@ export class TaskDrag {
       top: `${this.sourceRect.top}px`, left: `${this.sourceRect.left}px`,
       width: `${this.sourceRect.width}px`, height: `${this.sourceRect.height}px`,
     });
+    this.destinations = this.getDestinations();
   }
 
   private restorePreview(): void {
@@ -154,15 +163,24 @@ export class TaskDrag {
 
   private placeSlot(index: number): void {
     if (!this.group || !this.placeholder) return;
-    const others = this.rows.filter(row => row.id !== this.source.id);
-    const before = others[index]?.node ?? null;
-    if (before) this.group.insertBefore(this.placeholder, before);
-    else this.group.appendChild(this.placeholder);
+    if (this.placeholder.parentElement === this.group && index === this.slot) return;
+    const before = this.neighbours[index]?.node ?? null;
+    this.group.insertBefore(this.placeholder, before);
     this.slot = index;
-    const oldIndex = this.rows.findIndex(row => row.id === this.source.id);
-    this.target = index === oldIndex ? null : index < oldIndex
-      ? { anchorId: others[index].id, direction: 'up' }
-      : { anchorId: others[index - 1].id, direction: 'down' };
+    this.target = index === this.origin ? null : index < this.origin
+      ? { anchorId: this.neighbours[index].id, direction: 'up' }
+      : { anchorId: this.neighbours[index - 1].id, direction: 'down' };
+  }
+
+  private placeInDestination(destination: DragDestination, placeholder: HTMLElement): void {
+    if (placeholder.parentElement === destination.items && contains(placeholder.getBoundingClientRect(), this.x, this.y)) return;
+    const before = destination.rows.find(row => this.y < midpoint(row));
+    const last = destination.rows[destination.rows.length - 1];
+    if (destination.items.hidden) placeholder.remove();
+    else destination.items.insertBefore(placeholder, before?.node ?? null);
+    const placement: TaskPlacement | undefined = before ? { anchorId: before.id, direction: 'up' }
+      : last ? { anchorId: last.id, direction: 'down' } : undefined;
+    this.target = { groupIndex: destination.index, placement };
   }
 
   private updateTarget(): void {
@@ -173,21 +191,29 @@ export class TaskDrag {
     node.style.removeProperty('--zadachi-drag-offset');
     const fixedRect = node.getBoundingClientRect();
     node.setCssProps({ '--zadachi-drag-offset': `translate3d(${this.x - this.grabX - fixedRect.left}px, ${this.y - this.grabY - fixedRect.top}px, 0)` });
-    const rect = this.group?.getBoundingClientRect();
-    const panel = this.scrollHost.getBoundingClientRect();
-    const inside = rect && this.x >= rect.left && this.x <= rect.right && this.x >= panel.left && this.x <= panel.right &&
-      this.y >= rect.top && this.y <= rect.bottom && this.y >= panel.top && this.y <= panel.bottom;
-    if (!inside) {
-      this.placeSlot(this.rows.findIndex(row => row.id === this.source.id));
+    const insidePanel = contains(this.scrollHost.getBoundingClientRect(), this.x, this.y);
+    const destination = insidePanel ? this.destinations.find(group => contains(group.node.getBoundingClientRect(), this.x, this.y)) : undefined;
+    if (destination !== this.destination) {
+      this.destination?.node.classList.remove('zadachi-drop-target');
+      destination?.node.classList.add('zadachi-drop-target');
+      this.destination = destination;
+    }
+    if (destination) {
+      this.placeInDestination(destination, this.placeholder);
       return;
     }
-    const others = this.rows.filter(row => row.id !== this.source.id);
+    if (!insidePanel || !this.group || !contains(this.group.getBoundingClientRect(), this.x, this.y)) {
+      this.placeSlot(this.origin);
+      return;
+    }
+    const others = this.neighbours;
+    if (this.placeholder.parentElement !== this.group) {
+      const before = others.findIndex(row => this.y < midpoint(row));
+      this.placeSlot(before < 0 ? others.length : before);
+      return;
+    }
     const top = this.y - this.grabY;
     const bottom = top + this.sourceRect.height;
-    const midpoint = (row: DragRow) => {
-      const box = row.node.getBoundingClientRect();
-      return box.top + box.height / 2;
-    };
     // Swap when the leading edge reaches the neighbour's middle, not its far edge.
     // A small overlap prevents repeated swaps when the pointer rests at the boundary.
     const overlap = 3;

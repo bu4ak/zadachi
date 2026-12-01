@@ -16,6 +16,13 @@ export interface TaskDraft {
   important: boolean;
 }
 
+export type TaskPriority = Pick<TaskDraft, 'urgent' | 'important'>;
+
+export interface TaskPlacement {
+  anchorId: string;
+  direction: 'up' | 'down';
+}
+
 export interface TaskSnapshot {
   tasks: readonly Task[];
   loading: boolean;
@@ -41,6 +48,7 @@ export interface TaskService {
   clearArchive(originals: readonly Task[]): Promise<ArchiveRemoval>;
   undoArchiveRemoval(removal: ArchiveRemoval): Promise<void>;
   moveTask(original: Task, anchor: Task, direction: 'up' | 'down', group: readonly Task[]): Promise<void>;
+  moveTaskToGroup(original: Task, priority: TaskPriority, group: readonly Task[], placement?: TaskPlacement): Promise<void>;
 }
 
 export type TaskTab = 'active' | 'archive';

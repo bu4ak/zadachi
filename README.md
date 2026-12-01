@@ -26,7 +26,7 @@ Requires Obsidian 1.8.7 or later. Tested on macOS and in an Android 11 emulator 
 
 ## Reorder tasks
 
-Drag a task by the six-dot handle within its priority group. The gap shows where the task will land. With the handle focused, use **Alt + ↑** or **Alt + ↓** to move it. To change its group, click the task title and edit its priority.
+Drag a task by the six-dot handle to the desired position. Moving it to another group updates its **Urgent** and **Important** flags. Empty groups appear while you drag. With the handle focused, use **Alt + ↑** or **Alt + ↓** to reorder the task within its group.
 
 ![Drag a task up within its priority group](docs/media/reorder.gif)
 

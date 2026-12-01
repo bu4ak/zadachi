@@ -27,6 +27,7 @@ class Service implements TaskService {
   clearArchive = vi.fn(async (originals: readonly Task[]): Promise<ArchiveRemoval> => ({ tasks: originals, storagePath: this.path }));
   undoArchiveRemoval = vi.fn(async (_removal: ArchiveRemoval) => {});
   moveTask = vi.fn(async (_original: Task, _anchor: Task, _direction: 'up' | 'down', _group: readonly Task[]) => {});
+  moveTaskToGroup = vi.fn(async () => {});
 }
 
 const flush = async () => { for (let i = 0; i < 8; i++) await Promise.resolve(); };
