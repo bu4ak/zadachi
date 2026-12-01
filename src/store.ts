@@ -1,7 +1,7 @@
 import { normalizePath, TFile, TFolder, type Vault } from 'obsidian';
 import { parseTasks, serializeTasks, sortActiveTasks, validateDraft } from './model';
 import { LocalizedError } from './i18n';
-import type { ArchiveRemoval, Task, TaskDraft, TaskService, TaskSnapshot } from './types';
+import type { ArchiveRemoval, Task, TaskDraft, TaskPlacement, TaskPriority, TaskService, TaskSnapshot } from './types';
 
 export function validateStoragePath(input: string): string {
   const path = input.trim();
@@ -32,16 +32,24 @@ function sameTask(a: Task, b: Task): boolean {
     a.important === b.important && a.createdAt === b.createdAt && a.completedAt === b.completedAt && a.order === b.order;
 }
 
-function samePriority(a: Task, b: Task): boolean {
+function samePriority(a: TaskPriority, b: TaskPriority): boolean {
   return a.urgent === b.urgent && a.important === b.important;
 }
 
-function activeGroup(tasks: readonly Task[], task: Task): Task[] {
+function activeGroup(tasks: readonly Task[], task: TaskPriority): Task[] {
   return sortActiveTasks(tasks.filter(item => item.completedAt === null && samePriority(item, task)));
 }
 
 function rankGroup(group: readonly Task[]): void {
   group.forEach((task, index) => { task.order = index; });
+}
+
+function checkGroupOrder(current: readonly Task[], expected: readonly Task[]): void {
+  const ordered = sortActiveTasks(expected);
+  if (current.length !== ordered.length || current.some((task, index) =>
+    task.id !== ordered[index].id || task.order !== ordered[index].order)) {
+    throw new ConflictError('reorderConflict');
+  }
 }
 
 class ConflictError extends LocalizedError {}
@@ -327,11 +335,7 @@ export class TaskStore implements TaskService {
         throw new LocalizedError('reorderInvalid');
       }
       const current = activeGroup(tasks, source);
-      const expectedOrdered = sortActiveTasks(expected);
-      if (current.length !== expectedOrdered.length || current.some((task, index) =>
-        task.id !== expectedOrdered[index].id || task.order !== expectedOrdered[index].order)) {
-        throw new ConflictError('reorderConflict');
-      }
+      checkGroupOrder(current, expected);
       const sourceIndex = current.findIndex(task => task.id === source.id);
       const targetIndex = current.findIndex(task => task.id === target.id);
       if (sourceIndex < 0 || targetIndex < 0 || !sameTask(current[sourceIndex], source) ||
@@ -344,6 +348,31 @@ export class TaskStore implements TaskService {
       current.splice(insertAt, 0, moving);
       rankGroup(current);
       return moving;
+    }).then(() => undefined);
+  }
+
+  moveTaskToGroup(original: Task, priority: TaskPriority, group: readonly Task[], placement?: TaskPlacement): Promise<void> {
+    const { urgent, important } = priority;
+    const expected = group.map(task => ({ ...task }));
+    const drop = placement && { ...placement };
+    return this.replace(original, (current, tasks) => {
+      const moved = { ...current, urgent, important };
+      if (current.completedAt !== null || samePriority(current, moved)) throw new LocalizedError('reorderInvalid');
+
+      const destination = activeGroup(tasks, moved);
+      checkGroupOrder(destination, expected);
+      let position = destination.length;
+      if (drop) {
+        const index = destination.findIndex(task => task.id === drop.anchorId);
+        const anchor = expected.find(task => task.id === drop.anchorId);
+        if (index < 0 || !anchor || !sameTask(destination[index], anchor)) {
+          throw new ConflictError('reorderConflict');
+        }
+        position = index + (drop.direction === 'down' ? 1 : 0);
+      }
+      destination.splice(position, 0, moved);
+      rankGroup(destination);
+      return moved;
     }).then(() => undefined);
   }
 

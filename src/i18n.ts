@@ -110,11 +110,12 @@ export const ru = {
   archiveEmpty: 'Архив уже пуст.',
   archiveUndoConflict: 'Некоторые удалённые задачи уже есть в файле. Отмена не применена.',
   reorderConflict: 'Порядок задач изменился. Проверьте список и повторите перемещение.',
-  reorderInvalid: 'Перемещать можно только активные задачи внутри одной группы.',
-  reorderFailed: 'Не удалось изменить порядок задач.',
+  reorderInvalid: 'Не удалось переместить задачу в выбранное место.',
+  reorderFailed: 'Не удалось переместить задачу.',
   dragTask: 'Перетащить задачу: {title}',
   dragKeyboardHelp: 'Alt + ↑/↓ — переместить задачу с клавиатуры',
   reorderAnnouncement: 'Задача «{title}»: позиция {position} из {count}.',
+  moveGroupAnnouncement: 'Задача «{title}» в группе «{group}»: позиция {position} из {count}.',
 } as const;
 
 export type MessageKey = keyof typeof ru;
@@ -227,11 +228,12 @@ export const en: Record<MessageKey, string> = {
   archiveEmpty: 'The archive is already empty.',
   archiveUndoConflict: 'Some deleted tasks are already in the file. Undo was not applied.',
   reorderConflict: 'The task order changed. Review the list and try again.',
-  reorderInvalid: 'Only active tasks within the same group can be reordered.',
-  reorderFailed: 'Could not change the task order.',
-  dragTask: 'Drag to reorder task: {title}',
+  reorderInvalid: 'The task cannot be moved to that location.',
+  reorderFailed: 'Could not move the task.',
+  dragTask: 'Drag task: {title}',
   dragKeyboardHelp: 'Alt + ↑/↓ — move the task with the keyboard',
   reorderAnnouncement: 'Task “{title}”: position {position} of {count}.',
+  moveGroupAnnouncement: 'Task “{title}” in “{group}”: position {position} of {count}.',
 };
 
 export function resolveLanguage(preference: LanguagePreference, appLanguage: string): Language {

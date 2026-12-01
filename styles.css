@@ -217,6 +217,8 @@
 .zadachi-drag-handle svg { width: 16px; height: 16px; }
 .zadachi-view .zadachi-drag-handle:active { cursor: grabbing; }
 .zadachi-drag-active { overflow-anchor: none; }
+.zadachi-empty-drop .zadachi-items { min-height: 28px; border-style: dashed; }
+.zadachi-view .zadachi-drop-target .zadachi-group-toggle { color: var(--text-accent); }
 /* Keep the real row at its original width while neighbours reserve its new position. */
 .zadachi-row.is-dragging {
   position: fixed;

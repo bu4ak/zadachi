@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest';
-import type { ArchiveRemoval, Task, TaskDraft, TaskService, TaskSnapshot } from '../src/types';
+import type { ArchiveRemoval, Task, TaskDraft, TaskPlacement, TaskPriority, TaskService, TaskSnapshot } from '../src/types';
 import { installObsidianDom, Notice } from './obsidian-mock';
 
 import { TaskEditModal } from '../src/edit-modal';
@@ -67,6 +67,13 @@ class FakeService implements TaskService {
     arranged.splice(index + (direction === 'down' ? 1 : 0), 0, original);
     const order = new Map(arranged.map((item, position) => [item.id, position]));
     this.emit(this.snapshot.tasks.map(item => order.has(item.id) ? { ...item, order: order.get(item.id)! } : item));
+  });
+  moveTaskToGroup = vi.fn(async (original: Task, priority: TaskPriority, group: readonly Task[], placement?: TaskPlacement) => {
+    const arranged = [...group];
+    const index = placement ? group.findIndex(item => item.id === placement.anchorId) + (placement.direction === 'down' ? 1 : 0) : group.length;
+    arranged.splice(index, 0, { ...original, ...priority });
+    const byId = new Map(arranged.map((item, order) => [item.id, { ...item, order }]));
+    this.emit(this.snapshot.tasks.map(item => byId.get(item.id) ?? item));
   });
 }
 
@@ -265,16 +272,51 @@ describe('Панель задач', () => {
     view.containerEl.addEventListener('touchstart', reachedHost);
     const touch = () => new Event('touchstart', { bubbles: true, cancelable: true });
     const activeHandle = view.containerEl.querySelector<HTMLButtonElement>('[data-task-id="a"] .zadachi-drag-handle')!;
-    const disabledHandle = view.containerEl.querySelector<HTMLButtonElement>('[data-task-id="c"] .zadachi-drag-handle')!;
+    const singleHandle = view.containerEl.querySelector<HTMLButtonElement>('[data-task-id="c"] .zadachi-drag-handle')!;
     const title = view.containerEl.querySelector<HTMLButtonElement>('[data-task-id="a"] .zadachi-task-title')!;
 
     expect(activeHandle.disabled).toBe(false);
-    expect(disabledHandle.disabled).toBe(true);
+    expect(singleHandle.disabled).toBe(false);
     expect(activeHandle.dispatchEvent(touch())).toBe(true);
     expect(reachedHost).not.toHaveBeenCalled();
-    disabledHandle.dispatchEvent(touch());
+    singleHandle.dispatchEvent(touch());
     title.dispatchEvent(touch());
-    expect(reachedHost).toHaveBeenCalledTimes(2);
+    expect(reachedHost).toHaveBeenCalledTimes(1);
+    await view.onClose();
+  });
+
+  it.each(['occupied', 'empty', 'collapsed'] as const)('переносит единственную задачу в группу %s', async state => {
+    const service = new FakeService();
+    const moving = task({ id: 'moving', urgent: true });
+    const neighbour = task({ id: 'neighbour', important: true });
+    const destination = state === 'empty' ? [] : [neighbour];
+    service.emit([moving, ...destination]);
+    const view = await openView(service);
+    const target = () => view.containerEl.querySelector<HTMLElement>('.zadachi-group-important')!;
+    const source = view.containerEl.querySelector<HTMLElement>('[data-task-id="moving"]')!;
+    const handle = source.querySelector<HTMLButtonElement>('.zadachi-drag-handle')!;
+    if (state === 'collapsed') target().querySelector<HTMLButtonElement>('button')!.click();
+    rect(source, 60, 100);
+    rect(source.parentElement!, 60, 100);
+    rect(view.containerEl.children[1], 0, 400);
+    expect(handle.disabled).toBe(false);
+    pointer(handle, 'pointerdown', 250, 80);
+    pointer(document, 'pointermove', 250, 90);
+    expect(target()).not.toBeNull();
+    rect(target(), 130, 200);
+    if (state === 'occupied') rect(target().querySelector('.zadachi-row')!, 150, 190);
+    pointer(document, 'pointermove', 250, 150);
+    expect(target().classList.contains('zadachi-drop-target')).toBe(true);
+    expect(service.moveTaskToGroup).not.toHaveBeenCalled();
+    expect(!!target().querySelector('.zadachi-drag-placeholder')).toBe(state !== 'collapsed');
+    pointer(document, 'pointerup', 250, 150);
+    await flush();
+
+    expect(service.moveTaskToGroup).toHaveBeenCalledExactlyOnceWith(moving, { urgent: false, important: true }, destination,
+      state === 'occupied' ? { anchorId: neighbour.id, direction: 'up' } : undefined);
+    expect(target().querySelector('[data-task-id="moving"]')).toBe(source);
+    expect(target().querySelector('.zadachi-items')?.hasAttribute('hidden')).toBe(false);
+    expect(view.containerEl.querySelector('.zadachi-group-urgent, .zadachi-drag-placeholder, .zadachi-empty-drop, .zadachi-drop-target')).toBeNull();
     await view.onClose();
   });
 
@@ -398,7 +440,7 @@ describe('Панель задач', () => {
     await view.onClose();
   });
 
-  it('не переносит задачу в другую группу или на прежнее место и поддерживает перенос вниз', async () => {
+  it('отменяет перенос вне списка и на прежнее место, сохраняет перенос вниз', async () => {
     const service = new FakeService();
     const a = task({ id: 'a', title: 'Одна' });
     const b = task({ id: 'b', title: 'Другая' });
@@ -408,17 +450,17 @@ describe('Панель задач', () => {
     const rowA = view.containerEl.querySelector<HTMLElement>('[data-task-id="a"]')!;
     const rowB = view.containerEl.querySelector<HTMLElement>('[data-task-id="b"]')!;
     const urgentRow = view.containerEl.querySelector<HTMLElement>('[data-task-id="c"]')!;
-    rect(urgentRow, 0, 40);
+    rect(urgentRow.closest('.zadachi-group')!, 0, 40);
     rect(rowA, 60, 100);
     rect(rowB, 100, 140);
     rect(rowA.parentElement!, 60, 140);
     rect(view.containerEl.children[1], 0, 200);
-    expect(urgentRow.querySelector<HTMLButtonElement>('.zadachi-drag-handle')!.disabled).toBe(true);
     const handle = rowA.querySelector<HTMLButtonElement>('.zadachi-drag-handle')!;
     pointer(handle, 'pointerdown', 250, 80);
-    pointer(document, 'pointermove', 250, 20);
-    pointer(document, 'pointerup', 250, 20);
+    pointer(document, 'pointermove', 250, 50);
+    pointer(document, 'pointerup', 250, 50);
     expect(service.moveTask).not.toHaveBeenCalled();
+    expect(service.moveTaskToGroup).not.toHaveBeenCalled();
     pointer(handle, 'pointerdown', 250, 80);
     pointer(document, 'pointermove', 250, 90);
     expect(view.containerEl.querySelector('.zadachi-drag-placeholder')?.nextElementSibling).toBe(rowA);
@@ -666,7 +708,7 @@ describe('Панель задач', () => {
     expect(up.hasAttribute('title')).toBe(false);
     expect(up.getAttribute('aria-keyshortcuts')).toBe('Alt+ArrowUp Alt+ArrowDown');
     locale.setPreference('en');
-    expect(label.textContent).toBe('Drag to reorder task: Другая');
+    expect(label.textContent).toBe('Drag task: Другая');
     expect(up.getAttribute('aria-description')).toContain('Alt + ↑/↓');
     const other = await openView(service, locale);
     const handles = [...document.querySelectorAll<HTMLButtonElement>('.zadachi-drag-handle')];

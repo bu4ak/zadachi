@@ -624,6 +624,27 @@ describe('Ручной порядок', () => {
     return ordered();
   }
 
+  it('сохраняет новые признаки и место в целевой группе после повторной загрузки', async () => {
+    const [first, second, third] = await seed();
+    const moving = await store.add({ ...draft, title: 'На потом', urgent: true, important: false });
+    await store.moveTaskToGroup(moving, { urgent: false, important: true }, [first, second, third], { anchorId: second.id, direction: 'up' });
+    const restarted = new TaskStore(vault as unknown as Vault, store.getPath());
+    await restarted.load();
+    const saved = sortActiveTasks(restarted.getSnapshot().tasks);
+    expect(saved.map(task => task.id)).toEqual([first.id, moving.id, second.id, third.id]);
+    expect(saved[1]).toEqual({ ...moving, urgent: false, important: true, order: 1 });
+  });
+
+  it('отклоняет перенос, если пустая целевая группа уже изменилась в файле', async () => {
+    const moving = await store.add({ ...draft, title: 'Задача' });
+    const priority = { urgent: true, important: false };
+    await store.add({ ...draft, ...priority, title: 'Новый сосед' });
+    const entry = vault.files.get(store.getPath())!;
+    const previous = entry.text;
+    await expect(store.moveTaskToGroup(moving, priority, [])).rejects.toThrow('Порядок задач изменился');
+    expect(entry.text).toBe(previous);
+  });
+
   it('перемещает вверх и вниз и сохраняет порядок после перезапуска', async () => {
     let group = await seed();
     const ids = group.map(task => task.id);
